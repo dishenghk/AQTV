@@ -1,0 +1,33 @@
+name: tvOS CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Bootstrap dependencies and generate Xcode project
+        run: |
+          chmod +x scripts/bootstrap.sh
+          ./scripts/bootstrap.sh
+
+      - name: Run tvOS Simulator unit tests
+        run: |
+          DEST=$(xcrun simctl list devices available "Apple TV" | grep -m1 -oE '[0-9A-F-]{36}')
+          echo "Using Apple TV Simulator: $DEST"
+          xcodebuild \
+            -project AQTV.xcodeproj \
+            -scheme AQTV \
+            -destination "platform=tvOS Simulator,id=$DEST" \
+            -derivedDataPath /tmp/AQTVCI \
+            test

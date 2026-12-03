@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+._*
+
+# Xcode & SwiftPM (Xcode project is generated via project.yml + xcodegen)
+AQTV.xcodeproj/
+DerivedData/
+.build/
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Vendored large binary/source dependencies (fetched via scripts/bootstrap.sh)
+Vendor/
+
+# Local secrets & signing overrides (NEVER commit)
+AQTV/Resources/QuarkSecrets.plist
+Config/Secrets.xcconfig
+*.local.xcconfig
+
+# Temporary analysis / scratch outputs
+re/
+*.log
