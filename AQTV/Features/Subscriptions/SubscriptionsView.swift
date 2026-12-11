@@ -6,6 +6,7 @@ struct SubscriptionsView: View {
 
     @State private var selectedPwdID: String?
     @FocusState private var focusedPwdID: String?
+    @Namespace private var pageFocusScope
 
     private var displayedSubscriptions: [QuarkShareSubscription] {
         store.subscriptions.filter { store.isVisibleInRecentList($0) }
@@ -42,12 +43,19 @@ struct SubscriptionsView: View {
         }
         .ignoresSafeArea(edges: .top)
         .toolbar(.hidden, for: .navigationBar)
+        .focusScope(pageFocusScope)
         .task {
-            if store.subscriptions.isEmpty {
-                await store.refresh()
+            await store.refresh()
+            if let first = displayedSubscriptions.first {
+                if selectedPwdID == nil {
+                    selectedPwdID = first.pwdID
+                }
+                if focusedPwdID == nil {
+                    focusedPwdID = first.pwdID
+                }
             }
-            if selectedPwdID == nil, let first = displayedSubscriptions.first {
-                selectedPwdID = first.pwdID
+            if let current = selectedSubscription {
+                await store.loadIncUpdatesIfNeeded(for: current, force: true)
             }
         }
         .task(id: selectedSubscription?.pwdID) {
@@ -81,28 +89,14 @@ struct SubscriptionsView: View {
             }
 
             Spacer()
-
-            Button {
-                Task {
-                    await store.refresh()
-                    if let current = selectedSubscription {
-                        await store.loadIncUpdatesIfNeeded(for: current, force: true)
-                    }
-                }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(TVHeroIconButtonStyle())
-            .accessibilityLabel("刷新订阅列表")
         }
-        .focusSection()
     }
 
     // MARK: - Master-Detail Split Stage
 
     private var masterDetailStage: some View {
         HStack(alignment: .top, spacing: 36) {
-            // 左侧订阅清单：聚焦预览右侧更新列表，按确认键直接触发更新（已入盘则直接起播）
+            // 左侧订阅清单：默认首选焦点，聚焦预览右侧更新列表，按确认键直接触发更新（已入盘则直接起播）
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 14) {
                     ForEach(displayedSubscriptions) { sub in
@@ -110,6 +104,7 @@ struct SubscriptionsView: View {
                             subscription: sub,
                             isSelected: selectedSubscription?.pwdID == sub.pwdID,
                             isPending: store.isPending(sub),
+                            effectiveUpdateCount: max(sub.fileUpdateCount, store.incFilesByPwdID[sub.pwdID]?.count ?? 0),
                             syncState: store.syncStateByPwdID[sub.pwdID] ?? .idle,
                             focusedPwdID: $focusedPwdID
                         ) {
@@ -119,8 +114,10 @@ struct SubscriptionsView: View {
                 }
                 .padding(.vertical, 6)
             }
+            .scrollClipDisabled()
             .frame(width: 540)
             .focusSection()
+            .prefersDefaultFocus(true, in: pageFocusScope)
 
             // 右侧纯增量更新文件预览区
             if let selected = selectedSubscription {
@@ -192,8 +189,8 @@ struct SubscriptionsView: View {
                             .foregroundStyle(.white.opacity(0.48))
                     }
 
-                    if sub.lastFileUpdateAt > 0 {
-                        Text("· 更新于 \(TVFormatters.relativeDate(Date(timeIntervalSince1970: Double(sub.lastFileUpdateAt) / 1000.0)))")
+                    if let updatedDate = sub.effectiveUpdatedDate {
+                        Text("· 更新于 \(TVFormatters.relativeDate(updatedDate))")
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(.white.opacity(0.48))
                     }
@@ -356,7 +353,8 @@ struct SubscriptionsView: View {
                 .padding(.vertical, 6)
                 .background(Color.green.opacity(0.18), in: Capsule())
         } else if pending {
-            Text("+\(sub.fileUpdateCount) 集待更新")
+            let count = max(sub.fileUpdateCount, store.incFilesByPwdID[sub.pwdID]?.count ?? 0)
+            Text(count > 0 ? "+\(count) 集待更新" : "有新更新")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(TVTheme.vipGold)
                 .padding(.horizontal, 14)
@@ -426,6 +424,7 @@ private struct SubscriptionListRow: View {
     let subscription: QuarkShareSubscription
     let isSelected: Bool
     let isPending: Bool
+    let effectiveUpdateCount: Int
     let syncState: SubscriptionStore.SyncState
     var focusedPwdID: FocusState<String?>.Binding
     let action: () -> Void
@@ -439,8 +438,8 @@ private struct SubscriptionListRow: View {
                         .lineLimit(1)
 
                     HStack(spacing: 10) {
-                        if subscription.lastFileUpdateAt > 0 {
-                            Text(TVFormatters.relativeDate(Date(timeIntervalSince1970: Double(subscription.lastFileUpdateAt) / 1000.0)))
+                        if let updatedDate = subscription.effectiveUpdatedDate {
+                            Text(TVFormatters.relativeDate(updatedDate))
                         }
                         if subscription.size > 0 {
                             Text("· \(TVFormatters.fileSize(subscription.size))")
@@ -500,22 +499,24 @@ private struct SubscriptionListRow: View {
                     .foregroundStyle(Color.green.opacity(0.9))
             }
         } else if isPending {
+            let countLabel = effectiveUpdateCount > 0 ? "更新 +\(effectiveUpdateCount)" : "有更新"
+            let compactLabel = effectiveUpdateCount > 0 ? "+\(effectiveUpdateCount)" : "新"
             if isRowFocused {
-                Label("更新 +\(subscription.fileUpdateCount)", systemImage: "icloud.and.arrow.down.fill")
+                Label(countLabel, systemImage: "icloud.and.arrow.down.fill")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 6)
                     .background(TVTheme.focusInk, in: Capsule())
             } else if isSelected {
-                Label("更新 +\(subscription.fileUpdateCount)", systemImage: "icloud.and.arrow.down.fill")
+                Label(countLabel, systemImage: "icloud.and.arrow.down.fill")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(TVTheme.vipGold)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 6)
                     .background(TVTheme.vipGold.opacity(0.22), in: Capsule())
             } else {
-                Text("+\(subscription.fileUpdateCount)")
+                Text(compactLabel)
                     .font(.system(size: 16, weight: .bold, design: .monospaced))
                     .foregroundStyle(TVTheme.vipGold)
                     .padding(.horizontal, 11)

@@ -116,6 +116,12 @@ struct RootView: View {
             .id(selectedTab)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .prefersDefaultFocus(true, in: rootFocusScope)
+            .onExitCommand {
+                // 在右侧顶层内容区按返回键时，不直接退出应用，而是展开并聚焦左侧导航栏当前项
+                if !isSidebarExpanded {
+                    focusedTab = selectedTab
+                }
+            }
 
             // 侧边栏展开时，为背景叠加一层极轻柔的暗角保护对比度
             if isSidebarExpanded {
@@ -132,7 +138,7 @@ struct RootView: View {
                 .transition(.opacity)
             }
 
-            // Apple TV 悬浮暗烟熏毛玻璃侧边栏（聚焦展开，按确认键/右键/返回键自动收起）
+            // Apple TV 悬浮暗烟熏毛玻璃侧边栏（聚焦展开，按确认键/右键收起；展开态再按返回键交给系统退回桌面）
             floatingSidebar
                 .padding(.leading, 36)
                 .padding(.vertical, 40)
@@ -140,11 +146,6 @@ struct RootView: View {
                 .focusSection()
                 .onMoveCommand { direction in
                     handleSidebarMove(direction)
-                }
-                .onExitCommand {
-                    if isSidebarExpanded {
-                        collapseSidebarIntoContent()
-                    }
                 }
                 .zIndex(2)
         }
@@ -275,23 +276,11 @@ struct RootView: View {
 
     private func handleSidebarMove(_ direction: MoveCommandDirection) {
         guard let current = focusedTab else { return }
-        let tabs = MainTab.allCases
-        switch direction {
-        case .right:
+        // 仅拦截右键用于收起侧边栏并进入右侧内容区；
+        // 上/下方向交给 tvOS 原生焦点引擎逐格移动，避免与原生焦点叠加导致一次跳过 2 项。
+        if direction == .right {
             selectedTab = current
             collapseSidebarIntoContent()
-        case .up:
-            if let idx = tabs.firstIndex(of: current), idx > 0 {
-                focusedTab = tabs[idx - 1]
-            }
-        case .down:
-            if let idx = tabs.firstIndex(of: current), idx + 1 < tabs.count {
-                focusedTab = tabs[idx + 1]
-            }
-        case .left:
-            break
-        @unknown default:
-            break
         }
     }
 

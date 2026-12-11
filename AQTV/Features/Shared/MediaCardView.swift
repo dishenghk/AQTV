@@ -465,45 +465,29 @@ public struct VideoPosterCard: View {
 public struct FileGridCard: View {
     public let file: QuarkFileItem
     public let cardWidth: CGFloat?
+    public let focusedID: FocusState<String?>.Binding?
     public let onSelect: () -> Void
 
-    public init(file: QuarkFileItem, cardWidth: CGFloat? = nil, onSelect: @escaping () -> Void) {
+    public init(
+        file: QuarkFileItem,
+        cardWidth: CGFloat? = nil,
+        focusedID: FocusState<String?>.Binding? = nil,
+        onSelect: @escaping () -> Void
+    ) {
         self.file = file
         self.cardWidth = cardWidth
+        self.focusedID = focusedID
         self.onSelect = onSelect
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Button(action: onSelect) {
-                Color.clear
-                    .aspectRatio(16.0 / 9.5, contentMode: .fit)
-                    .frame(width: cardWidth)
-                    .overlay {
-                        ZStack {
-                            if let raw = file.thumbnailURL, let url = URL(string: raw), !file.isDirectory {
-                                AsyncImage(url: url) { phase in
-                                    switch phase {
-                                    case .success(let image):
-                                        image.resizable().scaledToFill()
-                                    default:
-                                        iconPlaceholder
-                                    }
-                                }
-                            } else {
-                                iconPlaceholder
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.9)
-                    )
+            if let focusedID {
+                cardButton
+                    .focused(focusedID, equals: file.fid)
+            } else {
+                cardButton
             }
-            .buttonStyle(.card)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(file.isVideo ? TVFormatters.displayTitle(for: file.filename) : file.filename)
@@ -526,6 +510,38 @@ public struct FileGridCard: View {
             .padding(.horizontal, 4)
         }
         .frame(width: cardWidth, alignment: .leading)
+    }
+
+    private var cardButton: some View {
+        Button(action: onSelect) {
+            Color.clear
+                .aspectRatio(16.0 / 9.5, contentMode: .fit)
+                .frame(width: cardWidth)
+                .overlay {
+                    ZStack {
+                        if let raw = file.thumbnailURL, let url = URL(string: raw), !file.isDirectory {
+                            AsyncImage(url: url) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image.resizable().scaledToFill()
+                                default:
+                                    iconPlaceholder
+                                }
+                            }
+                        } else {
+                            iconPlaceholder
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.9)
+                )
+        }
+        .buttonStyle(.card)
     }
 
     private var iconPlaceholder: some View {
@@ -577,14 +593,29 @@ public struct FileGridCard: View {
 
 public struct FileListRow: View {
     public let file: QuarkFileItem
+    public let focusedID: FocusState<String?>.Binding?
     public let onSelect: () -> Void
 
-    public init(file: QuarkFileItem, onSelect: @escaping () -> Void) {
+    public init(
+        file: QuarkFileItem,
+        focusedID: FocusState<String?>.Binding? = nil,
+        onSelect: @escaping () -> Void
+    ) {
         self.file = file
+        self.focusedID = focusedID
         self.onSelect = onSelect
     }
 
     public var body: some View {
+        if let focusedID {
+            rowButton
+                .focused(focusedID, equals: file.fid)
+        } else {
+            rowButton
+        }
+    }
+
+    private var rowButton: some View {
         Button(action: onSelect) {
             RowContent(file: file)
         }

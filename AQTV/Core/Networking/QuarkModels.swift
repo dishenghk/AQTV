@@ -557,22 +557,76 @@ public struct QuarkShareSubscription: Decodable, Sendable, Identifiable, Hashabl
 
     public var id: String { pwdID }
 
-    /// 分享仍有效（未被取消或和谐）
+    /// 分享仍有效（未被取消；实测手机端 audit_status == 4 仍可正常展示与转存新增视频）
     public var isAvailable: Bool {
-        status == 1 && auditStatus == 1
+        status == 1
     }
 
-    /// 更新时间是否在最近 N 天内（夸克服务端 inc_update_list 仅保留近期增量明细）
+    /// 归一化后的有效文件更新时间戳（毫秒）：
+    /// 与手机端排序一致：优先使用 `last_file_update_at`（真正的新增文件上传时间，兼容 10 位秒 / 13 位毫秒），
+    /// 缺失时再回退至 `update_files` 最大时间或 `updated_at` 字符串。
+    public var effectiveUpdatedAtMillis: Int64 {
+        if lastFileUpdateAt > 0 {
+            return Self.normalizeToMillis(lastFileUpdateAt)
+        }
+        if let maxFileTS = updateFiles.map(\.updatedAt).filter({ $0 > 0 }).max() {
+            return Self.normalizeToMillis(maxFileTS)
+        }
+        if let parsed = Self.parseDateString(updatedAtText) {
+            return Int64(parsed.timeIntervalSince1970 * 1000.0)
+        }
+        return 0
+    }
+
+    public var effectiveUpdatedDate: Date? {
+        let ms = effectiveUpdatedAtMillis
+        guard ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+    }
+
+    /// 更新时间是否在最近 N 天内（夸克服务端 inc_update_list 仅保留近期增量明细）。
+    /// 若服务端明确返回了新增集数但未下发任何时间戳，则默认放行避免误吞新更新。
     public func isUpdatedWithinDays(_ days: Int, now: Date = Date()) -> Bool {
-        guard lastFileUpdateAt > 0 else { return false }
-        let updatedDate = Date(timeIntervalSince1970: Double(lastFileUpdateAt) / 1000.0)
+        guard let updatedDate = effectiveUpdatedDate else {
+            return fileUpdateCount > 0 || !updateFiles.isEmpty
+        }
         let cutoff = now.addingTimeInterval(-Double(days) * 86_400.0)
         return updatedDate >= cutoff
     }
 
-    /// 有待同步的新增更新
+    /// 有待同步的新增更新：有效分享且尚未转存 (save_as_status == 0)
+    /// 注意：夸克开放平台对部分刚更新的订阅不会下发 `file_update_cnt` 字段（如仅更新了 `last_file_update_at` / `updated_at`），不能以 `fileUpdateCount > 0` 误杀。
     public var hasPendingUpdates: Bool {
-        isAvailable && (fileUpdateCount > 0 && saveAsStatus == 0)
+        isAvailable && saveAsStatus == 0
+    }
+
+    private static func normalizeToMillis(_ ts: Int64) -> Int64 {
+        // 10 位秒级时间戳（< 10^11）转为 13 位毫秒级
+        ts < 100_000_000_000 ? ts * 1000 : ts
+    }
+
+    private static func parseDateString(_ raw: String?) -> Date? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let numeric = Int64(raw), numeric > 0 {
+            return Date(timeIntervalSince1970: Double(normalizeToMillis(numeric)) / 1000.0)
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: raw) { return d }
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: raw) { return d }
+
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        for fmt in [
+            "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+            "yyyy-MM-dd HH:mm:ss"
+        ] {
+            df.dateFormat = fmt
+            if let d = df.date(from: raw) { return d }
+        }
+        return nil
     }
 
     /// 清理掉常见干扰符号后的展示片名

@@ -342,7 +342,11 @@ public actor QuarkAPIClient {
         let resp: QuarkShareUpdateListResponse = try await performSignedRequest(
             pathname: "/open/v1/share/update_list",
             method: "POST",
-            extraQuery: [:],
+            extraQuery: [
+                "fetch_update_files": "1",
+                "fetch_total": "1",
+                "fetch_max_file_update_pos": "1"
+            ],
             jsonBody: body,
             allowRefreshRetry: true
         )
@@ -361,13 +365,16 @@ public actor QuarkAPIClient {
         let payload: [String: Any] = [
             "pwd_id": pwdID,
             "stoken": stoken,
-            "page_size": pageSize
+            "page": 1,
+            "page_size": pageSize,
+            "fetch_total": 1,
+            "fetch_all": 1
         ]
         let body = try JSONSerialization.data(withJSONObject: payload)
         let resp: QuarkShareIncUpdateResponse = try await performSignedRequest(
             pathname: "/open/v1/share/inc_update_list",
             method: "POST",
-            extraQuery: [:],
+            extraQuery: ["page": "1", "page_size": "\(pageSize)"],
             jsonBody: body,
             allowRefreshRetry: true
         )

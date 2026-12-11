@@ -290,6 +290,7 @@ final class VideoPlayerViewModel: ObservableObject {
     private var avLastSavedAt: Date = .distantPast
     private var didFallbackFromOriginal = false
     private var didRefreshExpiredURL = false
+    private var didBypassLocalCacheProxy = false
     private var preBoostRate: Float = 1.0
     private var jumpAccumulatedSeconds: Int = 0
     private var jumpResetTask: Task<Void, Never>?
@@ -402,6 +403,7 @@ final class VideoPlayerViewModel: ObservableObject {
         errorMessage = nil
         didFallbackFromOriginal = false
         didRefreshExpiredURL = false
+        didBypassLocalCacheProxy = false
         availableQualities = []
         activeQuality = nil
         avSubtitleCues = []
@@ -878,13 +880,17 @@ final class VideoPlayerViewModel: ObservableObject {
 
         ksOptions = opts
         ksCoordinator.isScaleAspectFill = (videoGravity == .resizeAspectFill)
-        let effectiveURL = LocalMediaCacheProxy.shared.proxiedURL(
-            for: option.url,
-            fid: currentFile.fid,
-            title: currentFile.filename,
-            resolutionKey: option.resolutionKey,
-            headers: QuarkAPIConfig.mediaHTTPHeaders
-        )
+        let shouldUseProxy = !didBypassLocalCacheProxy && !option.isOriginal
+        let effectiveURL: URL = shouldUseProxy
+            ? LocalMediaCacheProxy.shared.proxiedURL(
+                for: option.url,
+                fid: currentFile.fid,
+                title: currentFile.filename,
+                resolutionKey: option.resolutionKey,
+                isHLSStream: true,
+                headers: QuarkAPIConfig.mediaHTTPHeaders
+            )
+            : option.url
         ksPlayURL = effectiveURL
     }
 
@@ -1015,13 +1021,17 @@ final class VideoPlayerViewModel: ObservableObject {
 
     private func playWithAVPlayer(option: PlaybackOption) {
         let attempt = attemptID
-        let effectiveURL = LocalMediaCacheProxy.shared.proxiedURL(
-            for: option.url,
-            fid: currentFile.fid,
-            title: currentFile.filename,
-            resolutionKey: option.resolutionKey,
-            headers: QuarkAPIConfig.mediaHTTPHeaders
-        )
+        let shouldUseProxy = !didBypassLocalCacheProxy && !option.isOriginal
+        let effectiveURL: URL = shouldUseProxy
+            ? LocalMediaCacheProxy.shared.proxiedURL(
+                for: option.url,
+                fid: currentFile.fid,
+                title: currentFile.filename,
+                resolutionKey: option.resolutionKey,
+                isHLSStream: true,
+                headers: QuarkAPIConfig.mediaHTTPHeaders
+            )
+            : option.url
 
         let asset = AVURLAsset(
             url: effectiveURL,
@@ -1084,6 +1094,12 @@ final class VideoPlayerViewModel: ObservableObject {
     private func handlePlaybackFailure(_ error: Error?) {
         guard !finishedAttempt else { return }
         finishedAttempt = true
+        // 0. 若当前走了本地缓存代理导致起播失败，立刻无感回退直连原始 CDN 重试
+        if let current = activeQuality, !current.isOriginal, !didBypassLocalCacheProxy {
+            didBypassLocalCacheProxy = true
+            play(option: current, seekTo: recoveryPosition)
+            return
+        }
         // 1. 若原画直链可能因 TTL 过期失败，尝试重签一次直链续播
         if let current = activeQuality, current.isOriginal, !didRefreshExpiredURL {
             didRefreshExpiredURL = true

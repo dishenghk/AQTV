@@ -27,10 +27,13 @@ public final class SubscriptionStore: ObservableObject {
     @Published private(set) var loadingIncPwdIDs: Set<String> = []
     @Published private(set) var syncStateByPwdID: [String: SyncState] = [:]
     @Published private(set) var folderBindings: [String: FolderBinding] = [:]
+    /// 记录服务端 `inc_update_list` 明确返回空数组（已转存/无新增文件）的订阅，避免假待更新干扰
+    @Published private(set) var emptyIncPwdIDs: Set<String> = []
 
     private let apiClient: QuarkAPIClient
     private let defaultsKey = "AQTV.SubscriptionFolderBindings.v1"
-    private var syncedPwdIDsInSession: Set<String> = []
+    /// 记录本会话已转存时的订阅更新时间戳；若该剧之后又更新了新一集（时间戳变新），自动重新触发待更新
+    private var syncedTimestampByPwdID: [String: Int64] = [:]
     private var activeRefreshTask: Task<Void, Never>?
 
     public init(apiClient: QuarkAPIClient) {
@@ -43,16 +46,22 @@ public final class SubscriptionStore: ObservableObject {
         subscriptions.filter { isPending($0) }.count
     }
 
-    /// 仅统计 7 天内且尚未在本会话转存的新鲜待更新订阅（超过 7 天夸克服务端不再保留增量文件明细）
+    private func isSyncedForCurrentVersion(_ sub: QuarkShareSubscription) -> Bool {
+        guard let syncedTS = syncedTimestampByPwdID[sub.pwdID] else { return false }
+        return sub.effectiveUpdatedAtMillis <= syncedTS
+    }
+
+    /// 仅统计 7 天内、尚未在本会话转存、且服务端仍有未同步新增文件的真实待更新订阅
     func isPending(_ sub: QuarkShareSubscription) -> Bool {
         sub.hasPendingUpdates
             && sub.isUpdatedWithinDays(7)
-            && !syncedPwdIDsInSession.contains(sub.pwdID)
+            && !isSyncedForCurrentVersion(sub)
+            && !emptyIncPwdIDs.contains(sub.pwdID)
     }
 
     /// 订阅页主列表可见项：近 7 天有更新的订阅（本会话刚转存的保留在列表内，方便直接按确认键播放）
     func isVisibleInRecentList(_ sub: QuarkShareSubscription) -> Bool {
-        isPending(sub) || syncedPwdIDsInSession.contains(sub.pwdID)
+        isPending(sub) || (isSyncedForCurrentVersion(sub) && sub.isUpdatedWithinDays(7))
     }
 
     func binding(for sub: QuarkShareSubscription) -> FolderBinding? {
@@ -74,9 +83,11 @@ public final class SubscriptionStore: ObservableObject {
     func resetForLogout() {
         subscriptions = []
         incFilesByPwdID = [:]
+        incErrorByPwdID = [:]
+        emptyIncPwdIDs = []
         loadingIncPwdIDs = []
         syncStateByPwdID = [:]
-        syncedPwdIDsInSession = []
+        syncedTimestampByPwdID = [:]
         errorMessage = nil
     }
 
@@ -97,19 +108,87 @@ public final class SubscriptionStore: ObservableObject {
             }
             do {
                 let list = try await self.apiClient.fetchShareUpdateList(pageSize: 50)
+                let previousTimestamps = Dictionary(uniqueKeysWithValues: self.subscriptions.map { ($0.pwdID, $0.effectiveUpdatedAtMillis) })
+                for item in list {
+                    let prevTS = previousTimestamps[item.pwdID] ?? 0
+                    if prevTS > 0 && item.effectiveUpdatedAtMillis > prevTS {
+                        self.incFilesByPwdID.removeValue(forKey: item.pwdID)
+                        self.syncStateByPwdID.removeValue(forKey: item.pwdID)
+                        self.emptyIncPwdIDs.remove(item.pwdID)
+                    }
+                    if let syncedTS = self.syncedTimestampByPwdID[item.pwdID],
+                       item.effectiveUpdatedAtMillis > syncedTS {
+                        self.syncedTimestampByPwdID.removeValue(forKey: item.pwdID)
+                        self.incFilesByPwdID.removeValue(forKey: item.pwdID)
+                        self.syncStateByPwdID.removeValue(forKey: item.pwdID)
+                        self.emptyIncPwdIDs.remove(item.pwdID)
+                    }
+                }
                 self.subscriptions = list.sorted { lhs, rhs in
                     let lp = self.isPending(lhs)
                     let rp = self.isPending(rhs)
                     if lp != rp { return lp }
                     if lhs.isAvailable != rhs.isAvailable { return lhs.isAvailable }
-                    return lhs.lastFileUpdateAt > rhs.lastFileUpdateAt
+                    return lhs.effectiveUpdatedAtMillis > rhs.effectiveUpdatedAtMillis
                 }
+
+                // 并发预检近 7 天候选订阅的真实增量明细：
+                // 1) 剔除在手机端已转存导致服务端 inc_update_list 为空的假待更新，使角标与手机端 100% 对齐；
+                // 2) 预热右侧文件列表与缩略图，遥控器切换焦点零延迟。
+                let candidates = self.subscriptions.filter {
+                    $0.hasPendingUpdates && $0.isUpdatedWithinDays(7) && !self.isSyncedForCurrentVersion($0)
+                }.prefix(15)
+                await self.prefetchIncUpdates(for: Array(candidates))
             } catch {
                 self.errorMessage = error.localizedDescription
             }
         }
         activeRefreshTask = task
         await task.value
+    }
+
+    private func prefetchIncUpdates(for items: [QuarkShareSubscription]) async {
+        guard !items.isEmpty else { return }
+        let client = apiClient
+        let results: [(String, [QuarkShareIncUpdateFile]?)] = await withTaskGroup(of: (String, [QuarkShareIncUpdateFile]?).self) { group in
+            for sub in items {
+                group.addTask {
+                    do {
+                        let fetched = try await client.fetchShareIncUpdateList(
+                            pwdID: sub.pwdID,
+                            stoken: sub.stoken,
+                            pageSize: 50
+                        )
+                        let files = fetched.isEmpty ? sub.updateFiles : fetched
+                        return (sub.pwdID, files)
+                    } catch {
+                        // 网络异常时不误判为空，交由单条聚焦重试
+                        return (sub.pwdID, nil)
+                    }
+                }
+            }
+            var collected: [(String, [QuarkShareIncUpdateFile]?)] = []
+            for await r in group {
+                collected.append(r)
+            }
+            return collected
+        }
+
+        for (pwdID, files) in results {
+            guard let files else { continue }
+            if files.isEmpty {
+                emptyIncPwdIDs.insert(pwdID)
+                incFilesByPwdID[pwdID] = []
+            } else {
+                emptyIncPwdIDs.remove(pwdID)
+                incFilesByPwdID[pwdID] = files.sorted { lhs, rhs in
+                    if lhs.updatedAt != rhs.updatedAt {
+                        return lhs.updatedAt > rhs.updatedAt
+                    }
+                    return lhs.fileName.localizedStandardCompare(rhs.fileName) == .orderedDescending
+                }
+            }
+        }
     }
 
     func loadIncUpdatesIfNeeded(for sub: QuarkShareSubscription, force: Bool = false) async {
@@ -130,6 +209,11 @@ public final class SubscriptionStore: ObservableObject {
                 pageSize: 50
             )
             let files = fetched.isEmpty ? sub.updateFiles : fetched
+            if files.isEmpty {
+                emptyIncPwdIDs.insert(sub.pwdID)
+            } else {
+                emptyIncPwdIDs.remove(sub.pwdID)
+            }
             incFilesByPwdID[sub.pwdID] = files.sorted { lhs, rhs in
                 if lhs.updatedAt != rhs.updatedAt {
                     return lhs.updatedAt > rhs.updatedAt
@@ -202,7 +286,7 @@ public final class SubscriptionStore: ObservableObject {
             // 4. 拉取目标目录中的最新视频清单，供一键直达播放
             let listed = try? await apiClient.listFiles(parentFid: target.fid, orderBy: .updatedAt, descending: true, pageSize: 100)
             let videos = (listed?.files ?? []).filter(\.isVideo)
-            syncedPwdIDsInSession.insert(sub.pwdID)
+            syncedTimestampByPwdID[sub.pwdID] = max(sub.effectiveUpdatedAtMillis, Int64(Date().timeIntervalSince1970 * 1000.0))
             syncStateByPwdID[sub.pwdID] = .synced(savedVideos: videos, targetPath: target.displayPath)
         } catch {
             syncStateByPwdID[sub.pwdID] = .failed(error.localizedDescription)

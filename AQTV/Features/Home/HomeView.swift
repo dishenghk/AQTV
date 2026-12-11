@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HomeView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var historyStore: WatchHistoryStore
     @StateObject private var viewModel: HomeViewModel
@@ -117,8 +118,11 @@ struct HomeView: View {
                 )
             }
             .task {
-                if viewModel.recentVideos.isEmpty && viewModel.rootFolders.isEmpty {
-                    await viewModel.loadDashboard()
+                await viewModel.loadDashboard()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    Task { await viewModel.loadDashboard() }
                 }
             }
         }

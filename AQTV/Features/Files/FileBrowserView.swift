@@ -34,7 +34,9 @@ struct FileDirectoryContentView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var viewModel: FileBrowserViewModel
     @FocusState private var focusedFileID: String?
+    @Namespace private var dirFocusScope
     @State private var lastSelectedFileID: String?
+    @State private var didApplyInitialFocus = false
     @State private var showFilterSheet = false
     @State private var showSortSheet = false
 
@@ -165,11 +167,10 @@ struct FileDirectoryContentView: View {
                                         Task { await viewModel.loadMoreIfNeeded(currentItem: item) }
                                     }
                                 } else {
-                                    FileGridCard(file: item) {
+                                    FileGridCard(file: item, focusedID: $focusedFileID) {
                                         lastSelectedFileID = item.fid
                                         appState.openFile(item, inSiblings: viewModel.files)
                                     }
-                                    .focused($focusedFileID, equals: item.fid)
                                     .onAppear {
                                         Task { await viewModel.loadMoreIfNeeded(currentItem: item) }
                                     }
@@ -177,9 +178,10 @@ struct FileDirectoryContentView: View {
                             }
                         }
                         .padding(.leading, 136)
-                    .padding(.trailing, 80)
+                        .padding(.trailing, 80)
                         .padding(.vertical, 12)
                         .focusSection()
+                        .prefersDefaultFocus(true, in: dirFocusScope)
                     } else {
                         LazyVStack(spacing: 14) {
                             ForEach(viewModel.files) { item in
@@ -193,11 +195,10 @@ struct FileDirectoryContentView: View {
                                         Task { await viewModel.loadMoreIfNeeded(currentItem: item) }
                                     }
                                 } else {
-                                    FileListRow(file: item) {
+                                    FileListRow(file: item, focusedID: $focusedFileID) {
                                         lastSelectedFileID = item.fid
                                         appState.openFile(item, inSiblings: viewModel.files)
                                     }
-                                    .focused($focusedFileID, equals: item.fid)
                                     .onAppear {
                                         Task { await viewModel.loadMoreIfNeeded(currentItem: item) }
                                     }
@@ -205,8 +206,9 @@ struct FileDirectoryContentView: View {
                             }
                         }
                         .padding(.leading, 136)
-                    .padding(.trailing, 80)
+                        .padding(.trailing, 80)
                         .focusSection()
+                        .prefersDefaultFocus(true, in: dirFocusScope)
                     }
                 }
                 .padding(.top, 52)
@@ -215,10 +217,15 @@ struct FileDirectoryContentView: View {
             .ignoresSafeArea(edges: .top)
         }
         .toolbar(.hidden, for: .navigationBar)
+        .focusScope(dirFocusScope)
         .task {
             if viewModel.files.isEmpty {
                 await viewModel.reload()
             }
+            focusFirstFileIfNeeded()
+        }
+        .onChange(of: viewModel.files.first?.fid) { _, _ in
+            focusFirstFileIfNeeded()
         }
         .onChange(of: appState.activeVideoSession) { _, newValue in
             if newValue == nil, let id = lastSelectedFileID {
@@ -270,6 +277,23 @@ struct FileDirectoryContentView: View {
                     break
                 }
                 Task { await viewModel.reload() }
+            }
+        }
+        .onChange(of: focusedFileID) { _, newID in
+            if let newID {
+                lastSelectedFileID = newID
+            }
+        }
+    }
+
+    private func focusFirstFileIfNeeded() {
+        guard !didApplyInitialFocus, let targetID = lastSelectedFileID ?? viewModel.files.first?.fid else {
+            return
+        }
+        didApplyInitialFocus = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            if focusedFileID == nil {
+                focusedFileID = targetID
             }
         }
     }

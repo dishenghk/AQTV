@@ -100,4 +100,67 @@ final class SubscriptionModelTests: XCTestCase {
         let loaded = SubscriptionStore.loadBindings(key: key, defaults: defaults)
         XCTAssertEqual(loaded["pwd123"], binding)
     }
+
+    func testRecentUpdateDetectionHandlesSaveAsStatusAndTimestampFormats() {
+        let now = Date(timeIntervalSince1970: 1_796_200_000)
+
+        // 1. 尚未转存 (save_as_status = 0) 且有新更新 (file_update_cnt = 2) 且为 10 位秒级时间戳
+        let subSeconds = QuarkShareSubscription(
+            title: "秒级时间戳新更新",
+            pwdID: "p1",
+            stoken: "s1",
+            status: 1,
+            auditStatus: 1,
+            lastFileUpdateAt: Int64(now.timeIntervalSince1970) - 3600,
+            fileUpdateCount: 2,
+            saveAsStatus: 0
+        )
+        XCTAssertTrue(subSeconds.hasPendingUpdates)
+        XCTAssertTrue(subSeconds.isUpdatedWithinDays(7, now: now))
+
+        // 1b. 手机端已转存过 (save_as_status = 1) 不应重复计入待更新
+        let subAlreadySaved = QuarkShareSubscription(
+            title: "手机端已转存",
+            pwdID: "p1b",
+            stoken: "s1b",
+            status: 1,
+            auditStatus: 1,
+            lastFileUpdateAt: Int64(now.timeIntervalSince1970) - 1800,
+            fileUpdateCount: 2,
+            saveAsStatus: 1
+        )
+        XCTAssertFalse(subAlreadySaved.hasPendingUpdates)
+
+        // 2. 夸克服务端未下发 file_update_cnt（为 0）且 audit_status == 4，但 save_as_status == 0 且在 7 天内更新，仍应识别为待更新
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
+        let recentText = df.string(from: now.addingTimeInterval(-2 * 86_400))
+        let subNoCount = QuarkShareSubscription(
+            title: "沧丨沅图第三季",
+            pwdID: "p2",
+            stoken: "s2",
+            status: 1,
+            auditStatus: 4,
+            updatedAtText: recentText,
+            lastFileUpdateAt: 0,
+            fileUpdateCount: 0,
+            saveAsStatus: 0
+        )
+        XCTAssertTrue(subNoCount.hasPendingUpdates)
+        XCTAssertTrue(subNoCount.isUpdatedWithinDays(7, now: now))
+
+        // 3. 超过 7 天的旧更新仍被过滤
+        let subOld = QuarkShareSubscription(
+            title: "10天前旧更新",
+            pwdID: "p3",
+            stoken: "s3",
+            status: 1,
+            auditStatus: 1,
+            lastFileUpdateAt: Int64((now.timeIntervalSince1970 - 10 * 86_400) * 1000),
+            fileUpdateCount: 3,
+            saveAsStatus: 0
+        )
+        XCTAssertFalse(subOld.isUpdatedWithinDays(7, now: now))
+    }
 }

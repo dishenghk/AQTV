@@ -119,18 +119,24 @@ public final class LocalMediaCacheProxy: @unchecked Sendable {
 
     // MARK: - Public URL Wrapping
 
-    /// 为指定远端播放地址生成本地缓存代理 URL；若磁盘缓存关闭或代理不可用，自动无缝降级返回原 URL。
+    /// 为指定远端播放地址生成本地缓存代理 URL；
+    /// - 仅对 HLS 流（`.m3u8` / 转码流）启用分片落盘代理（每片 2~10MB，退出重进秒命中）；
+    /// - 原画大文件直链（MKV/MP4 等）直连 CDN，避免 FFmpeg 长连接与本地代理冲突；
+    /// - 若磁盘缓存关闭或代理不可用，自动无缝降级返回原 URL。
     public func proxiedURL(
         for remoteURL: URL,
         fid: String,
         title: String,
         resolutionKey: String,
+        isHLSStream: Bool? = nil,
         headers: [String: String]
     ) -> URL {
         guard cacheManager.currentPolicy.enabled else { return remoteURL }
         guard let scheme = remoteURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return remoteURL
         }
+        let treatAsHLS = isHLSStream ?? Self.looksLikeHLS(url: remoteURL)
+        guard treatAsHLS else { return remoteURL }
         guard let port = startIfNeeded() else { return remoteURL }
 
         let namespace = MediaDiskCacheManager.makeNamespace(fid: fid, resolutionKey: resolutionKey)
@@ -159,14 +165,8 @@ public final class LocalMediaCacheProxy: @unchecked Sendable {
             }
         }
 
-        let isHLS = Self.looksLikeHLS(url: remoteURL)
         let encodedRemote = Self.base64URLEncode(remoteURL.absoluteString)
-        if isHLS {
-            return URL(string: "http://127.0.0.1:\(port)/hls/\(sessionID)/index.m3u8?u=\(encodedRemote)") ?? remoteURL
-        } else {
-            let ext = remoteURL.pathExtension.isEmpty ? "mp4" : remoteURL.pathExtension
-            return URL(string: "http://127.0.0.1:\(port)/raw/\(sessionID)/media.\(ext)?u=\(encodedRemote)") ?? remoteURL
-        }
+        return URL(string: "http://127.0.0.1:\(port)/hls/\(sessionID)/index.m3u8?u=\(encodedRemote)") ?? remoteURL
     }
 
     // MARK: - Connection & HTTP Handling
@@ -283,25 +283,39 @@ public final class LocalMediaCacheProxy: @unchecked Sendable {
             }
 
             let effectiveBase = http.url ?? remoteURL
-            let rawText = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-            let rewritten = Self.rewriteM3U8(
-                content: rawText,
-                baseURL: effectiveBase,
-                sessionID: session.id,
-                port: port
-            )
-            let outData = Data(rewritten.utf8)
-            sendHTTPResponse(
-                status: "200 OK",
-                headers: [
-                    "Content-Type": "application/vnd.apple.mpegurl",
-                    "Content-Length": "\(outData.count)",
-                    "Cache-Control": "no-cache",
-                    "Connection": "close"
-                ],
-                body: method == "HEAD" ? Data() : outData,
-                on: connection
-            )
+            let rawText = String(data: data, encoding: .utf8) ?? ""
+            if rawText.contains("#EXTM3U") {
+                let rewritten = Self.rewriteM3U8(
+                    content: rawText,
+                    baseURL: effectiveBase,
+                    sessionID: session.id,
+                    port: port
+                )
+                let outData = Data(rewritten.utf8)
+                sendHTTPResponse(
+                    status: "200 OK",
+                    headers: [
+                        "Content-Type": "application/vnd.apple.mpegurl",
+                        "Content-Length": "\(outData.count)",
+                        "Cache-Control": "no-cache",
+                        "Connection": "close"
+                    ],
+                    body: method == "HEAD" ? Data() : outData,
+                    on: connection
+                )
+            } else {
+                sendHTTPResponse(
+                    status: "200 OK",
+                    headers: [
+                        "Content-Type": http.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream",
+                        "Content-Length": "\(data.count)",
+                        "Accept-Ranges": "bytes",
+                        "Connection": "close"
+                    ],
+                    body: method == "HEAD" ? Data() : data,
+                    on: connection
+                )
+            }
         } catch {
             sendErrorResponse(status: "502 Bad Gateway", on: connection)
         }
@@ -533,9 +547,16 @@ public final class LocalMediaCacheProxy: @unchecked Sendable {
     ) {
         var payload = Self.formatHTTPHeader(status: status, headers: headers)
         payload.append(body)
-        connection.send(content: payload, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+        // 使用 finalMessage + isComplete: true 优雅发送 TCP FIN，
+        // 避免直接 connection.cancel() 发出 TCP RST 掐断 AVPlayer / FFmpeg 尚未读完的响应体。
+        connection.send(
+            content: payload,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { _ in
+                connection.cancel()
+            }
+        )
     }
 
     private func sendErrorResponse(status: String, on connection: NWConnection) {
